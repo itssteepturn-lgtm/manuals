@@ -1195,12 +1195,22 @@ function isLimitValueQuery(P){
   var q=(P&&(P.qn||P.q||P.raw))||'';
   return /最大(?:起飞|着陆|零燃油)?重量|着陆重量|起飞重量|零燃油|MTOW|MLW|MZFW|重量限制|结构限制|硬性|门限|限重|LIM|限制值|多少\s*(?:吨|公斤|kg)/i.test(q);
 }
+function isDiversionQuery(P){
+  var q=(P&&(P.qn||P.q||P.raw))||'';
+  return /改航|备降|返航|diversion|alternate|最近机场/.test(q) || (/策略|有哪些|怎么办/.test(q) && /进近|着陆|天气|风切|复飞|应急/.test(q));
+}
+function isStrategyListQuery(P){
+  var q=(P&&(P.qn||P.q||P.raw))||'';
+  return /有哪些|策略|怎么办|如何处置|处置要点/.test(q);
+}
 /* 整句/组合短语（去掉机型号前缀），用于一次合并意图钉整块，而不是逐词散点 */
 function queryPhrases(P){
   var s=String((P&&(P.q||P.raw||P.qn))||'');
   var out=[], seen={};
   function add(x){
     x=String(x||'').trim(); if(x.length<3||seen[x]) return;
+    /* 机型号纯数字（330）不作强短语，避免钉到巡航速度 330/.82 */
+    if(/^(?:a?\d{2,4})$/i.test(x)) return;
     seen[x]=1; out.push(x);
   }
   add(s.replace(/\s+/g,''));
@@ -1209,14 +1219,16 @@ function queryPhrases(P){
     add(run);
     for(var n=Math.min(8,run.length);n>=4;n--) for(var i=0;i+n<=run.length;i++) add(run.slice(i,i+n));
   });
-  (s.toLowerCase().match(/[a-z]{2,}\d*/g)||[]).forEach(add);
+  (s.toLowerCase().match(/[a-z]{2,}[a-z0-9]*/g)||[]).forEach(add);
   out.sort(function(a,b){ return b.length-a.length; });
   return out.slice(0,14);
 }
-function typeSortKey(c, limQ){
+function typeSortKey(c, limQ, divQ, listQ){
   var r=kpTypeRank(kpTypeOf(c));
   /* 限重/门限类问题：限制数据压过名词解释（缩略语表） */
   if(limQ){ if(r===1) return 0; if(r===0) return 1; }
+  /* 改航/策略类：操作程序优先 */
+  if(divQ||listQ){ if(r===2) return 0; if(r===0) return 3; if(r===1) return 1; if(r===3) return 2; }
   return r;
 }
 function topicBonus(c, P){
@@ -1236,14 +1248,19 @@ function topicBonus(c, P){
   if(/电气|rat|csm|应急供电|冲压/.test(q)){
     if(/电气|RAT|CSM\/G|应急发电机|冲压空气涡轮|AC\s*ESS/.test(body)) b+=0.4;
   }
-  if(/改航|备降|返航|策略/.test(q)){
-    if(/改航|备降|返航|diversion|Alternate|推迟进近|最近机场/.test(body)) b+=0.5;
+  if(isDiversionQuery(P) || /改航|备降|返航|策略/.test(q)){
+    if(/改航|备降|返航|diversion|推迟进近|最近机场|复飞.*改航|改航或继续/.test(body)) b+=0.72;
+    /* 仅有「策略」字样的 FMS/IGNORE 说明：改航问题上大幅降权 */
+    if(/策略/.test(body) && !/改航|备降|返航|diversion|推迟进近/.test(body)) b-=0.55;
+    if(/IGNORE FALSE|虚假信息|FMS\s*重新启动|THALES/i.test(body) && !/改航|备降/.test(body)) b-=0.45;
   }
   if(isLimitValueQuery(P)){
     if(isLimitDataChunk(c)) b+=0.62;
     if(/(?:最大着陆重量|MLW).{0,56}(?:\d[\d,.]*\s*(?:kg|t|吨)|公斤|扣减|核算)/i.test(body) ||
        /(?:\d[\d,.]*\s*(?:kg|t|吨)|公斤|扣减|核算).{0,56}(?:最大着陆重量|MLW)/i.test(body)) b+=0.4;
     if(isGlossaryChunk(c)) b-=0.55;
+    /* 机型号 330 误钉巡航速度 330/.82 */
+    if(/330\s*\/\s*\.?\d+|巡航最大速度/.test(body) && !/着陆重量|MLW|MTOW|起飞重量/.test(body)) b-=0.4;
   }
   if(isRefChunk(c) || isTocNoise(c.t||'')) b*=0.15;
   return b;
@@ -1404,14 +1421,16 @@ function searchDB(db, P){
     }
     return v;
   }
-  var res=[];
+  var res=[], hasHan=/[\u3400-\u9fff]/.test(P.qn||P.q||'');
   for(var a=0;a<N;a++){
     var c=db[a], hit=0, nh=0, kb2=c._kb, kt2=c._kt;
     for(var b=0;b<qt.length;b++){
-      var t=qt[b];
-      if(kb2.has(t)){ hit+=w[b]; nh++; }
-      else if(kt2.has(t)){ hit+=0.45*w[b]; nh++; }
-      else { var al=altL[b]; for(var m=0;m<al.length;m++){ if(kb2.has(al[m])){ hit+=0.7*w[b]; nh++; break; } if(kt2.has(al[m])){ hit+=0.3*w[b]; nh++; break; } } }
+      var t=qt[b], ww=w[b];
+      /* 问句已有汉字术语时，机型号纯数字权重压低，避免 330→巡航速度 330/.82 */
+      if(hasHan && /^(?:a?\d{2,4})$/i.test(t)) ww*=0.12;
+      if(kb2.has(t)){ hit+=ww; nh++; }
+      else if(kt2.has(t)){ hit+=0.45*ww; nh++; }
+      else { var al=altL[b]; for(var m=0;m<al.length;m++){ if(kb2.has(al[m])){ hit+=0.7*ww; nh++; break; } if(kt2.has(al[m])){ hit+=0.3*ww; nh++; break; } } }
     }
     var bodyFlat=(c.t||'').toLowerCase().replace(/\s+/g,''), leadFlat=(c.ld||'').toLowerCase().replace(/\s+/g,'');
     var qnAlts=[P.qn];
@@ -1449,9 +1468,13 @@ function searchDB(db, P){
     var pen=toc?0.22:(c.k==='tb'?0.85:1);
     if(thin) pen*=0.5;
     if(isProcUiNoise(c,P)) pen*=0.28;
-    var limQ=isLimitValueQuery(P);
+    var limQ=isLimitValueQuery(P), divQ=isDiversionQuery(P), listQ=isStrategyListQuery(P);
     if(limQ && isGlossaryChunk(c)) pen*=0.14;
     else if(isGlossaryChunk(c) && phraseHits && !isLimitDataChunk(c)) pen*=0.55;
+    if(divQ){
+      if(/改航|备降|返航|推迟进近|最近机场/.test((c.t||'')+(c.ld||''))) pen*=1.15;
+      else if(/策略|IGNORE|虚假信息|FMS/i.test((c.t||'')+(c.ld||''))) pen*=0.35;
+    }
     /* 点线目录即使字面命中整词，也不给满分 exact */
     var exactBonus=exactBody?(toc?0.18:1):(exactLead?0.25:(exactT?0.35:0));
     if(!exactBody && phraseHits) exactBonus=Math.max(exactBonus, Math.min(0.85, 0.28+0.22*phraseHits));
@@ -1465,15 +1488,15 @@ function searchDB(db, P){
     var kpCover=isKp && qt.length ? (nh/qt.length) : 0;
     var kpBonus=isKp ? (0.18 + 0.38*kpCover + (nh>=2 ? 0.14 : 0) + (phraseHits?0.16:0)) : 0;
     var shortPen=(plainLen>0 && plainLen<40 && !exactBody && !phraseHits)?0.72:1;
-    /* 类型只作轻权重；限重问题的数值块已在 topicBonus / pen 里拉开 */
-    var typeNudge=(4-Math.min(3, typeSortKey(c, limQ)))*0.015;
+    /* 类型只作轻权重；限重/改航问题已在 topicBonus / pen 里拉开 */
+    var typeNudge=(4-Math.min(3, typeSortKey(c, limQ, divQ, listQ)))*0.015;
     res.push({c:c, s:shortPen*(pen*(ratio+exactBonus+0.35*sc)+bodyBonus+lenBonus+multiPin+kpBonus+phraseBonus+typeNudge+topicBonus(c,P)), kind:kpTypeOf(c)});
   }
-  var limSort=isLimitValueQuery(P);
+  var limSort=isLimitValueQuery(P), divSort=isDiversionQuery(P), listSort=isStrategyListQuery(P);
   res.sort(function(x,y){
     var ds=y.s-x.s;
     if(Math.abs(ds)>0.05) return ds>0?1:-1;
-    var tk=typeSortKey(x.c,limSort)-typeSortKey(y.c,limSort);
+    var tk=typeSortKey(x.c,limSort,divSort,listSort)-typeSortKey(y.c,limSort,divSort,listSort);
     if(tk) return tk;
     return ((y.c.t||'').replace(/[.\s]/g,'').length-(x.c.t||'').replace(/[.\s]/g,'').length);
   });
@@ -1846,7 +1869,7 @@ function groupsOf(e){
     P=prepareQuery(DB, e.q||'', CORR, e.alts||[]);
   }
   r=searchDB(DB,P); hits=r.hits;
-  var limQ=isLimitValueQuery(P);
+  var limQ=isLimitValueQuery(P), divQ=isDiversionQuery(P), listQ=isStrategyListQuery(P);
   var groups=new Map(), order=[], covBoost=P.base.length?0.22/P.base.length:0;
   hits.forEach(function(h){
     var k=keyOf(h.c), g=groups.get(k);
@@ -1858,6 +1881,8 @@ function groupsOf(e){
     g.hit.add(h.c);
     P.base.forEach(function(t){
       if(g.coverMap[t]===1) return;
+      /* 机型号纯数字不计入组合覆盖，避免 330 把速度限制块抬上来 */
+      if(/^(?:a?\d{2,4})$/i.test(t)) return;
       if(h.c._kb.has(t)||h.c._kt.has(t)){ g.coverMap[t]=1; return; }
       var al=P.alts.get(t)||[];
       for(var i=0;i<al.length;i++) if(h.c._kb.has(al[i])||h.c._kt.has(al[i])){ g.coverMap[t]=0.7; break; }
@@ -1876,12 +1901,17 @@ function groupsOf(e){
       if(isLimitDataChunk(bestC)) g.score+=0.35;
       if(isGlossaryChunk(bestC)) g.score-=0.45;
     }
+    if(divQ && bestC){
+      var bt=(bestC.t||'')+(bestC.ld||'');
+      if(/改航|备降|返航|推迟进近|最近机场/.test(bt)) g.score+=0.42;
+      if(/IGNORE FALSE|虚假信息|FMS\s*重新启动/i.test(bt) && !/改航|备降/.test(bt)) g.score-=0.5;
+    }
   });
   order.sort(function(a,b){
     var ga=groups.get(a), gb=groups.get(b);
     var ds=gb.score-ga.score;
     if(Math.abs(ds)>0.05) return ds>0?1:-1;
-    var tk=typeSortKey(ga.first,limQ)-typeSortKey(gb.first,limQ);
+    var tk=typeSortKey(ga.first,limQ,divQ,listQ)-typeSortKey(gb.first,limQ,divQ,listQ);
     if(tk) return tk;
     return (gb.cover-ga.cover)||(ds>0?1:ds<0?-1:0);
   });
@@ -1942,8 +1972,9 @@ function hitList(gr, c){
 }
 
 /* 从知识点整块抽取硬事实/限制/步骤，供结构化答复（非整块原文粘贴） */
-var VAL_RE=/\d[\d,.]*\s*(?:kg|t|吨|kt|KT|nm|NM|ft|FL|%|％|psi|PSI|min|s|秒|°|deg)?|\bM(?:0?\.\d+|\d+(?:\.\d+)?)\b|TOGA|MCT|IDLE|FLAPS?\s*\d|形态\s*\d/gi;
-var HARD_RE=/(?:最大|最小|不得|严禁|必须|应当|限制|门限|扣减|核算|改航|备降|返航|推迟|策略|程序|步骤)/;
+/* 只高亮带单位/明确门限的值，避免把「2.」「1」等序号加粗 */
+var VAL_RE=/\d[\d,.]*\s*(?:kg|t|吨|kt|KT|nm|NM|ft|FL|%|％|psi|PSI|min|秒|°)|\/\s*\.\d{2}\b|\bM0?\.\d+\b|TOGA|MCT|IDLE|FLAPS?\s*[0-3]|形态\s*[0-3]|FLAPS?\s*3/gi;
+var HARD_RE=/(?:最大|最小|不得|严禁|必须|应当|限制|门限|扣减|核算|改航|备降|返航|推迟进近|推迟|程序|步骤|响应动作)/;
 function citeOf(c){
   if(!c) return '';
   if(c.id) return String(c.id);
@@ -1956,9 +1987,9 @@ function splitFactUnits(t){
   var parts=t.split(/\s*[•·◦▪●]\s*|\s*└──\s*|(?:^|[\n])\s*\d+[\.、．)]\s+|\s*[①②③④⑤⑥⑦⑧⑨⑩]\s*|\n{2,}|\s*={4,}\s*|\s+={3,}\s+/);
   var out=[];
   parts.forEach(function(p){
-    p=p.replace(/\s+/g,' ').replace(/^[=\s]+|[=\s]+$/g,'').trim();
+    p=p.replace(/\s+/g,' ').replace(/^[=\s\|]+|[=\s\|]+$/g,'').trim();
     if(!p) return;
-    if(/^(?:响应动作|喊话口令|触发警告|触发警戒)[：:]/.test(p) || /^\[/.test(p)){ /* keep */ }
+    if(/^[|\-+]{3,}$/.test(p) || /^[\s|+\-]{8,}$/.test(p)) return;
     if(p.length>240){
       p.split(/[；;。]/).forEach(function(s){
         s=s.replace(/\s+/g,' ').trim();
@@ -1971,26 +2002,43 @@ function splitFactUnits(t){
 function factRelevance(text, P){
   var s=0, q=((P&&(P.qn||P.q))||'').toLowerCase(), flat=text.toLowerCase();
   if(!text) return 0;
+  if(/^\|/.test(text) || /IGNORE FALSE|虚假信息 Ignore/i.test(text)) s-=2;
   if(HARD_RE.test(text)) s+=2;
   if(VAL_RE.test(text)) s+=2;
   VAL_RE.lastIndex=0;
   queryPhrases(P||{}).forEach(function(ph){
     if(ph.length>=2 && flat.indexOf(ph.toLowerCase())>=0) s+=Math.min(4, ph.length/2);
   });
-  (P&&P.base||[]).forEach(function(t){ if(t && flat.indexOf(String(t).toLowerCase())>=0) s+=0.6; });
-  if(q && flat.indexOf(q)>=0) s+=3;
-  if(isGlossaryChunk({t:text}) && text.length>180) s-=3;
+  (P&&P.base||[]).forEach(function(t){
+    if(!t || /^(?:a?\d{2,4})$/i.test(t)) return;
+    if(flat.indexOf(String(t).toLowerCase())>=0) s+=0.6;
+  });
+  if(q && flat.indexOf(q.replace(/^(?:a?\d{2,4})/i,''))>=0) s+=3;
+  if(isDiversionQuery(P)){
+    if(/改航|备降|返航|推迟进近|最近机场/.test(text)) s+=4;
+    if(/策略/.test(text) && !/改航|备降|返航|推迟/.test(text)) s-=4;
+    if(/IGNORE|虚假信息|FMS\s*重新启动|THALES/i.test(text) && !/改航|备降/.test(text)) s-=5;
+  }
+  if(isLimitValueQuery(P)){
+    if(/(?:最大着陆重量|MLW|着陆重量|扣减|核算)/.test(text)) s+=3;
+    if(/巡航最大速度|330\s*\/\s*\.?82/.test(text) && !/着陆重量|MLW/.test(text)) s-=4;
+    if(/缩略语|英文全称|Angle of Attack|Auxiliary Power/.test(text)) s-=5;
+  }
+  if(isGlossaryChunk({t:text}) && text.length>120) s-=5;
   return s;
 }
 function extractFactsFromChunk(c, P, limit){
   limit=limit||6;
+  /* 缩略语整表不进结构化答复（避免 AOA/APU 长段） */
+  if(isGlossaryChunk(c)) return [];
   var units=splitFactUnits(c.t||''), cite=citeOf(c), kind=kpTypeOf(c), scored=[];
+  var divQ=isDiversionQuery(P);
   units.forEach(function(u){
     var sc=factRelevance(u, P);
-    if(sc<2.2) return;
-    /* 缩略语表行：不要当硬事实 */
-    if(/^[A-Z]{2,7}[A-Za-z]{0,24}[\u3400-\u9fff]{2,16}$/.test(u.replace(/\s+/g,'')) && u.length<40) return;
-    if(isGlossaryChunk(c) && !VAL_RE.test(u) && !/(?:最大|限制|扣减|核算|策略|改航|备降)/.test(u)) return;
+    if(sc<2.4) return;
+    if(/^[A-Z]{2,7}[A-Za-z]{0,24}[\u3400-\u9fff]{2,16}$/.test(u.replace(/\s+/g,'')) && u.length<48) return;
+    if(divQ && !/改航|备降|返航|推迟|继续进近|最近机场|复飞|风切|GO AROUND|MONITOR RADAR/i.test(u)
+      && /策略|IGNORE|DIR TO|NEW DEST|虚假/i.test(u)) return;
     VAL_RE.lastIndex=0;
     scored.push({text:u, score:sc, cite:cite, kind:kind, c:c});
   });
@@ -2005,20 +2053,22 @@ function extractFactsFromChunk(c, P, limit){
 }
 function buildStructuredAnswer(g, capChunks){
   capChunks=capChunks||4;
-  var P=g.P||{}, limQ=isLimitValueQuery(P), buckets={};
+  var P=g.P||{}, limQ=isLimitValueQuery(P), divQ=isDiversionQuery(P), listQ=isStrategyListQuery(P), buckets={};
   KP_TYPES.forEach(function(k){ buckets[k]=[]; });
   var matched=[];
   g.order.slice(0,capChunks).forEach(function(k){
     var gr=g.groups.get(k), c=gr&&gr.first; if(!c) return;
     matched.push({c:c, kind:kpTypeOf(c), cite:citeOf(c), title:titleOf(c)});
-    extractFactsFromChunk(c, P, limQ&&isLimitDataChunk(c)?8:5).forEach(function(f){
+    if(isGlossaryChunk(c) && (limQ||divQ)) return; /* 限重/改航答复不收录缩略语块 */
+    extractFactsFromChunk(c, P, (limQ&&isLimitDataChunk(c))||(divQ&&/改航|备降|推迟/.test(c.t||''))?8:5).forEach(function(f){
       var kind=f.kind||'工作原理';
       if(!buckets[kind]) buckets[kind]=[];
       buckets[kind].push(f);
     });
   });
   var sections=[], order=KP_TYPES.slice();
-  if(limQ) order=['限制数据','名词解释','操作程序','工作原理'];
+  if(limQ) order=['限制数据','操作程序','工作原理','名词解释'];
+  else if(divQ||listQ) order=['操作程序','限制数据','工作原理','名词解释'];
   order.forEach(function(kind){
     var items=buckets[kind]||[], seen={}, uniq=[];
     items.sort(function(a,b){ return b.score-a.score; });
@@ -2027,7 +2077,7 @@ function buildStructuredAnswer(g, capChunks){
     });
     if(uniq.length) sections.push({kind:kind, items:uniq.slice(0,6)});
   });
-  return {sections:sections, matched:matched, limQ:limQ};
+  return {sections:sections, matched:matched, limQ:limQ, divQ:divQ};
 }
 function appendBoldValues(parent, text){
   var s=String(text||''), re=new RegExp(VAL_RE.source,'gi'), last=0, m;
