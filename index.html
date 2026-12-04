@@ -746,7 +746,12 @@ function packLexicon(store){
   };
 }
 function mergeLexiconPayload(store, payload){
-  store=store||emptyLexStore();
+  /* replace:true → 整表换成仓库新词表（丢掉旧 PDF 大词包）；默认仍并集轻改 */
+  if(payload && payload.replace){
+    store=emptyLexStore();
+  } else {
+    store=store||emptyLexStore();
+  }
   if(!store.df) store.df={}; if(!store.titled) store.titled={}; if(!store.sources) store.sources={};
   var added=0, term, src;
   var df=payload.df||{};
@@ -767,7 +772,8 @@ function mergeLexiconPayload(store, payload){
   store.termCount=Object.keys(store.df).length;
   store.updated=new Date().toISOString();
   store.v=2;
-  return {store:store, added:added};
+  if(payload && payload.builtFrom) store.builtFrom=payload.builtFrom;
+  return {store:store, added:added, replaced:!!(payload&&payload.replace)};
 }
 function parseLexiconPayload(text){
   var j=typeof text==='string'?JSON.parse(text):text;
@@ -781,7 +787,7 @@ async function importLexiconText(text){
   var r=mergeLexiconPayload(LEX_STORE||emptyLexStore(), payload);
   await saveLexStore(r.store);
   manList();
-  return {added:r.added, terms:(LEX&&LEX.terms&&LEX.terms.length)||r.store.termCount||0};
+  return {added:r.added, terms:(LEX&&LEX.terms&&LEX.terms.length)||r.store.termCount||0, replaced:!!r.replaced};
 }
 function downloadLexicon(){
   var payload=packLexicon(LEX_STORE||emptyLexStore());
@@ -1543,10 +1549,10 @@ async function checkUpdates(){
         if(!names[k]){ dropManual(k); idbDel(k); }
       });
     }
-    /* 仓库里的 lexicon.json 作跨设备备份：并入本机，不覆盖整表 */
+    /* 仓库 lexicon.json：默认并集；带 replace:true 时整表替换（如 KP 词表重建） */
     try{
       var lx=await fetch('./lexicon.json',{cache:'no-cache'});
-      if(lx.ok){ var lim=await importLexiconText(await lx.text()); if(lim.added) changed++; }
+      if(lx.ok){ var lim=await importLexiconText(await lx.text()); if(lim.added || lim.replaced) changed++; }
     }catch(e){}
     var n=Object.keys(MAN).length, lexN=(LEX&&LEX.terms&&LEX.terms.length)||0;
     setStatus(failed&&!changed ? ('下载失败，使用本机 '+n+' 册') : (n?(changed?('已更新 '+changed+' 本 · 共 '+n+' 册 · 术语 '+lexN+' 词'):('已是最新 · 共 '+n+' 册 · 术语 '+lexN+' 词')):'仓库里还没有 *.manual.json（可用「拆分」写入本机）'));
