@@ -157,8 +157,8 @@ a{color:var(--fg)}
     <button type="button" data-l="mid">中</button>
     <button type="button" data-l="coarse">粗</button>
   </div>
-  <div class="meta">流程：解析意图 → 匹配知识点 → 抽取要点 → 结构化答复（关键值加粗+出处）　原文整块在下　类型：名词解释 → 限制数据 → 操作程序 → 工作原理</div>
-  <div class="feedbar"><span class="meta">最新问题在上；结构化答复与最佳知识点置顶</span><button id="clearFeed" class="lnk" type="button">清空记录</button></div>
+  <div class="meta">流程：解析意图 → 匹配知识点 → 整卡呈现（原文不改写）　类型：名词解释 → 限制数据 → 操作程序 → 工作原理；最佳置顶</div>
+  <div class="feedbar"><span class="meta">最新问题在上；完整知识点卡片按类型排序，最佳置顶</span><button id="clearFeed" class="lnk" type="button">清空记录</button></div>
   <div id="feed"></div>
 
   <details class="adv"><summary>文档与设置</summary>
@@ -1238,16 +1238,58 @@ function typeSortKey(c, limQ, divQ, listQ){
   if(divQ||listQ){ if(r===2) return 0; if(r===0) return 3; if(r===1) return 1; if(r===3) return 2; }
   return r;
 }
+/* 合并意图里的强短语/别名：优先用完整术语钉卡片标题，而不是「指示」「项目」这类弱二字 */
+var ASI_PHRASES=['指示空速不可靠','空速不可靠','不可靠空速','空速指示不可靠','速度指示不可靠','姿态指示不可靠','unreliableairspeed','unreliablespeedindication','unreliablespeed'];
+function intentPhrases(P){
+  var out=[], seen={};
+  function add(x){
+    x=String(x||'').toLowerCase().replace(/\s+/g,'');
+    if(x.length<2 || seen[x]) return;
+    seen[x]=1; out.push(x);
+  }
+  (P&&P.hitTerms||[]).forEach(add);
+  queryPhrases(P||{}).forEach(add);
+  if(P&&P.qn) add(P.qn);
+  var blob=((P&&P.hitTerms)||[]).join('')+((P&&P.qn)||'')+((P&&P.q)||'');
+  if(/不可靠|空速|airspeed|unreliable/i.test(blob)) ASI_PHRASES.forEach(add);
+  if(/记忆项目|memory\s*items?/i.test(blob)){ add('记忆项目'); add('memoryitems'); add('memoryitem'); }
+  out.sort(function(a,b){ return b.length-a.length; });
+  return out.slice(0,24);
+}
+function cardFlat(c){
+  if(!c) return {all:'', lead:''};
+  var all=(c._nb||[(c.ld||''),(c.t||''),(c.tags||''),(c.src||''),(c.id||'')].join('')).toLowerCase().replace(/\s+/g,'');
+  var lead=[(c.ld||''),(c.id||''),(c.tags||''),(c.secT||'')].join('').toLowerCase().replace(/\s+/g,'');
+  return {all:all, lead:lead};
+}
+function phraseCoverOf(c, phrases){
+  var flat=cardFlat(c), hits=[], titleHits=0, bodyHits=0, bestLen=0, strong=0;
+  (phrases||[]).forEach(function(ph){
+    if(!ph || ph.length<3) return;
+    var inLead=flat.lead.indexOf(ph)>=0, inAll=flat.all.indexOf(ph)>=0;
+    if(!inLead && !inAll) return;
+    hits.push(ph);
+    if(inLead) titleHits++; else bodyHits++;
+    bestLen=Math.max(bestLen, ph.length);
+    if(ph.length>=4) strong++;
+  });
+  return {hits:hits, titleHits:titleHits, bodyHits:bodyHits, bestLen:bestLen, strong:strong};
+}
 function topicBonus(c, P){
   if(!c||!P) return 0;
-  var q=P.qn||'', body=((c.ld||'')+' '+(c.t||''));
+  var q=P.qn||'', body=((c.ld||'')+' '+(c.t||'')+' '+(c.tags||'')+' '+(c.id||''));
   var b=0;
   if(/绿系统|绿液压|黄系统|蓝系统|液压/.test(q)){
     if(/绿液压|绿系统|HYD\s*G|黄液压|蓝液压|液压系统|液压泵|油箱/.test(body)) b+=0.42;
     if(/液压/.test(body) && /系统|环路|作动|油箱/.test(body)) b+=0.12;
   }
-  if(/不可靠|空速/.test(q)){
-    if(/空速不可靠|不可靠.*空速|空速指示不可靠|BUSS|备用速度刻度/.test(body)) b+=0.48;
+  if(/不可靠|空速/.test(q) || (P.hitTerms||[]).some(function(h){ return /不可靠|空速/.test(h); })){
+    if(/指示空速不可靠|空速不可靠|不可靠.*空速|空速指示不可靠|速度.?姿态.?指示不可靠|BUSS|备用速度刻度|UNRELIABLE.?AIR.?SPEED/i.test(body)) b+=0.72;
+  }
+  if(/记忆项目|memory/i.test(q) || (P.hitTerms||[]).indexOf('记忆项目')>=0){
+    if(/记忆项目|MEMORY\s*ITEMS?/i.test(body)) b+=0.4;
+    /* MEL「项目代码及名称」不能冒充记忆项目 */
+    if(/项目代码|放行数量|修复期限/.test(body) && !/记忆项目|MEMORY\s*ITEMS?/i.test(body)) b-=0.55;
   }
   if(/机头高|改出|复杂状态/.test(q)){
     if(/机头高|Nose\s*High|改出逻辑|复杂状态/.test(body)) b+=0.45;
@@ -1439,48 +1481,48 @@ function searchDB(db, P){
     return v;
   }
   var res=[], hasHan=/[\u3400-\u9fff]/.test(P.qn||P.q||'');
+  var intentPh=intentPhrases(P);
+  var strongPh=intentPh.filter(function(p){ return p.length>=4; });
+  var needStrong=strongPh.length>0;
   for(var a=0;a<N;a++){
     var c=db[a], hit=0, nh=0, kb2=c._kb, kt2=c._kt;
     for(var b=0;b<qt.length;b++){
       var t=qt[b], ww=w[b];
       /* 问句已有汉字术语时，机型号纯数字权重压低，避免 330→巡航速度 330/.82 */
       if(hasHan && /^(?:a?\d{2,4})$/i.test(t)) ww*=0.12;
+      /* 超常见弱二字（指示/项目）在有强短语时降权，避免 MEL 表格凭二字冒顶 */
+      if(needStrong && (t==='指示'||t==='项目'||t==='记忆'||t==='可靠'||t==='空速')) ww*=0.18;
       if(kb2.has(t)){ hit+=ww; nh++; }
       else if(kt2.has(t)){ hit+=0.45*ww; nh++; }
       else { var al=altL[b]; for(var m=0;m<al.length;m++){ if(kb2.has(al[m])){ hit+=0.7*ww; nh++; break; } if(kt2.has(al[m])){ hit+=0.3*ww; nh++; break; } } }
     }
-    var bodyFlat=(c.t||'').toLowerCase().replace(/\s+/g,''), leadFlat=(c.ld||'').toLowerCase().replace(/\s+/g,'');
-    var qnAlts=[P.qn];
+    var flats=cardFlat(c), bodyFlat=(c.t||'').toLowerCase().replace(/\s+/g,''), leadFlat=flats.lead, allFlat=flats.all;
+    var qnAlts=intentPh.slice();
     if(P.qn){
       var bare=P.qn.replace(/^(?:a?\d{2,4})/i,'');
-      if(bare && bare!==P.qn) qnAlts.push(bare);
-      (P.qn.match(/[\u3400-\u9fff]{4,}/g)||[]).forEach(function(run){ qnAlts.push(run); });
+      if(bare && bare!==P.qn && qnAlts.indexOf(bare)<0) qnAlts.push(bare);
     }
-    if(/不可靠空速|空速不可靠/.test(P.qn||'')) qnAlts.push('空速不可靠','不可靠空速','空速指示不可靠');
-    if(/绿系统|绿液压/.test(P.qn||'')) qnAlts.push('绿液压系统','绿液压','绿系统');
-    function hasQn(s){ for(var qi=0;qi<qnAlts.length;qi++) if(qnAlts[qi] && s.indexOf(qnAlts[qi])>=0) return true; return false; }
+    if(/绿系统|绿液压/.test(P.qn||'')) ['绿液压系统','绿液压','绿系统'].forEach(function(x){ if(qnAlts.indexOf(x)<0) qnAlts.push(x); });
+    function hasQn(s){ for(var qi=0;qi<qnAlts.length;qi++) if(qnAlts[qi] && qnAlts[qi].length>=3 && s.indexOf(qnAlts[qi])>=0) return true; return false; }
     var exactBody=!!P.qn && hasQn(bodyFlat);
-    var exactLead=!exactBody && !!P.qn && hasQn(leadFlat);
-    var exactT=!exactBody && !exactLead && hasQn(c._n);
-    /* 合并意图短语：整词/组合命中整块，避免「一词一条」散点流 */
-    var phrases=queryPhrases(P), phraseBonus=0, phraseHits=0, pi;
-    for(pi=0;pi<phrases.length;pi++){
-      var ph=phrases[pi].toLowerCase().replace(/\s+/g,'');
-      if(ph.length<3) continue;
-      if(bodyFlat.indexOf(ph)>=0 || leadFlat.indexOf(ph)>=0){
-        phraseHits++;
-        phraseBonus+=Math.min(0.55, 0.08+ph.length*0.035);
-        if(phraseHits>=2) break;
-      }
-    }
+    var exactLead=!exactBody && hasQn(leadFlat);
+    var exactT=!exactBody && !exactLead && hasQn(allFlat||c._n||'');
+    var cov=phraseCoverOf(c, intentPh);
+    var phraseHits=cov.hits.length, phraseBonus=0;
+    if(cov.titleHits) phraseBonus+=Math.min(1.35, 0.55*cov.titleHits + cov.bestLen*0.06);
+    if(cov.bodyHits) phraseBonus+=Math.min(0.7, 0.28*cov.bodyHits + cov.bestLen*0.03);
+    if(cov.strong) phraseBonus+=0.35*Math.min(3, cov.strong);
     if(!exactBody && !exactLead && ex.length){ var eb=0; for(var e=0;e<ex.length;e++) if(kb2.has(ex[e])) eb++; hit+=0.5*avg*Math.min(eb,3); }
     var ratio=Math.min(1,hit/tot), sc=nh>0?secCov(c):0;
+    /* 有强意图短语时：没有≥4字短语重叠的弱二字命中直接丢掉（DOOR/燃油表靠「指示」「项目」冒顶） */
+    if(needStrong && cov.bestLen<4 && !exactBody && !exactLead && !exactT) continue;
     if(!exactBody && !exactLead && !exactT && phraseHits<1){
       if(qt.length<=2){ if(nh<qt.length) continue; }
       else if(ratio<0.3 && !(nh>=1 && sc>=0.75 && ratio>=0.15)) continue;
     }
     /* 目录/点线 TOC/规章表、仅引导语命中、拆坏章标题：别盖过真正写了术语的正文 */
-    var thin=exactLead && !exactBody;
+    var isKp=c.k==='kp' || c.kp===1;
+    var thin=exactLead && !exactBody && !isKp && !cov.titleHits;
     var toc=isTocNoise(c.t||'')||isRefChunk(c);
     var pen=toc?0.22:(c.k==='tb'?0.85:1);
     if(thin) pen*=0.5;
@@ -1492,25 +1534,31 @@ function searchDB(db, P){
       if(/改航|备降|返航|推迟进近|最近机场/.test((c.t||'')+(c.ld||''))) pen*=1.15;
       else if(/策略|IGNORE|虚假信息|FMS/i.test((c.t||'')+(c.ld||''))) pen*=0.35;
     }
-    /* 点线目录即使字面命中整词，也不给满分 exact */
-    var exactBonus=exactBody?(toc?0.18:1):(exactLead?0.25:(exactT?0.35:0));
-    if(!exactBody && phraseHits) exactBonus=Math.max(exactBonus, Math.min(0.85, 0.28+0.22*phraseHits));
-    var isKp=c.k==='kp' || c.kp===1;
+    /* 点线目录即使字面命中整词，也不给满分 exact；知识点标题命中按整卡计 */
+    var exactBonus=exactBody?(toc?0.18:1):(exactLead?(isKp||cov.titleHits?0.95:0.25):(exactT?0.55:0));
+    if(!exactBody && phraseHits) exactBonus=Math.max(exactBonus, Math.min(1.05, 0.35+0.25*cov.strong+0.12*cov.titleHits));
     var bodyBonus=((c.k==='p'||c.k==='fl') && !thin && !toc ? 0.12 : 0) + (isKp && !toc ? 0.22 : 0);
-    var plainLen=bodyFlat.replace(/[.\-_/·…]/g,'').length;
+    var plainLen=allFlat.replace(/[.\-_/·…]/g,'').length;
     /* 大段更容易同时钉住多个关键词：略奖正文长度，压掉残留碎句；缩略语长表不靠长度取胜 */
     var lenBonus=toc||isGlossaryChunk(c)?0:Math.min(0.14, Math.log(1+plainLen)/40);
     var multiPin=(nh>=2 && plainLen>=56)?Math.min(0.22, 0.07*nh):0;
     /* 知识点整块：多关键词/整句组合同时命中时优先整条（含拓扑图） */
     var kpCover=isKp && qt.length ? (nh/qt.length) : 0;
-    var kpBonus=isKp ? (0.18 + 0.38*kpCover + (nh>=2 ? 0.14 : 0) + (phraseHits?0.16:0)) : 0;
+    var kpBonus=isKp ? (0.18 + 0.38*kpCover + (nh>=2 ? 0.14 : 0) + (phraseHits?0.16:0) + (cov.titleHits?0.35:0)) : 0;
     var shortPen=(plainLen>0 && plainLen<40 && !exactBody && !phraseHits)?0.72:1;
     /* 类型只作轻权重；限重/改航问题已在 topicBonus / pen 里拉开 */
     var typeNudge=(4-Math.min(3, typeSortKey(c, limQ, divQ, listQ)))*0.015;
-    res.push({c:c, s:shortPen*(pen*(ratio+exactBonus+0.35*sc)+bodyBonus+lenBonus+multiPin+kpBonus+phraseBonus+typeNudge+topicBonus(c,P)), kind:kpTypeOf(c)});
+    res.push({c:c, s:shortPen*(pen*(ratio+exactBonus+0.35*sc)+bodyBonus+lenBonus+multiPin+kpBonus+phraseBonus+typeNudge+topicBonus(c,P)), kind:kpTypeOf(c), cover:cov});
   }
+  /* 若库里至少有一张卡钉住了强短语，丢掉完全无短语重叠的弱结果 */
+  var anyStrong=res.some(function(x){ return x.cover && x.cover.bestLen>=4; });
+  if(anyStrong) res=res.filter(function(x){ return x.cover && x.cover.bestLen>=3; });
   var limSort=isLimitValueQuery(P), divSort=isDiversionQuery(P), listSort=isStrategyListQuery(P);
   res.sort(function(x,y){
+    var cx=(x.cover&&x.cover.titleHits)||0, cy=(y.cover&&y.cover.titleHits)||0;
+    if(cy!==cx) return cy-cx;
+    var bx=(x.cover&&x.cover.bestLen)||0, by=(y.cover&&y.cover.bestLen)||0;
+    if(by!==bx && Math.abs(by-bx)>=2) return by-bx;
     var ds=y.s-x.s;
     if(Math.abs(ds)>0.05) return ds>0?1:-1;
     var tk=typeSortKey(x.c,limSort,divSort,listSort)-typeSortKey(y.c,limSort,divSort,listSort);
@@ -1912,6 +1960,7 @@ function groupsOf(e){
       for(var i=0;i<al.length;i++) if(h.c._kb.has(al[i])||h.c._kt.has(al[i])){ g.coverMap[t]=0.7; break; }
     });
   });
+  var intentPh=intentPhrases(P);
   order.forEach(function(k){
     var g=groups.get(k), cover=0, t;
     for(t in g.coverMap) if(Object.prototype.hasOwnProperty.call(g.coverMap,t)) cover+=g.coverMap[t];
@@ -1919,6 +1968,10 @@ function groupsOf(e){
     var bestC=null;
     g.hit.forEach(function(c){ bestC=pickFirst(bestC, c); });
     if(bestC){ g.first=bestC; g.kind=kpTypeOf(bestC); }
+    var pc=phraseCoverOf(bestC, intentPh);
+    g.phraseCover=pc;
+    if(pc.titleHits) g.score+=0.55*pc.titleHits+Math.min(0.5, pc.bestLen*0.04);
+    if(pc.strong) g.score+=0.4*Math.min(3, pc.strong);
     /* 组合覆盖高的知识点整块抬高；单关键词弱命中不要盖过整句最佳块 */
     if(bestC && isKpChunk(bestC) && P.base.length && cover>=Math.min(2, P.base.length)) g.score+=0.28+0.1*cover;
     if(limQ && bestC){
@@ -1931,14 +1984,29 @@ function groupsOf(e){
       if(/IGNORE FALSE|虚假信息|FMS\s*重新启动/i.test(bt) && !/改航|备降/.test(bt)) g.score-=0.5;
     }
   });
+  /* 最佳匹配置顶；其余按类型 名词解释→限制数据→操作程序→工作原理，同分再按分 */
   order.sort(function(a,b){
     var ga=groups.get(a), gb=groups.get(b);
+    var pa=(ga.phraseCover&&ga.phraseCover.titleHits)||0, pb=(gb.phraseCover&&gb.phraseCover.titleHits)||0;
+    if(pb!==pa) return pb-pa;
+    var la=(ga.phraseCover&&ga.phraseCover.bestLen)||0, lb=(gb.phraseCover&&gb.phraseCover.bestLen)||0;
+    if(lb!==la && Math.abs(lb-la)>=2) return lb-la;
     var ds=gb.score-ga.score;
-    if(Math.abs(ds)>0.05) return ds>0?1:-1;
+    if(Math.abs(ds)>0.08) return ds>0?1:-1;
     var tk=typeSortKey(ga.first,limQ,divQ,listQ)-typeSortKey(gb.first,limQ,divQ,listQ);
     if(tk) return tk;
     return (gb.cover-ga.cover)||(ds>0?1:ds<0?-1:0);
   });
+  if(order.length>1){
+    var bestKey=order[0], rest=order.slice(1);
+    rest.sort(function(a,b){
+      var ga=groups.get(a), gb=groups.get(b);
+      var tk=typeSortKey(ga.first,limQ,divQ,listQ)-typeSortKey(gb.first,limQ,divQ,listQ);
+      if(tk) return tk;
+      return (gb.score-ga.score)||0;
+    });
+    order=[bestKey].concat(rest);
+  }
   return {hits:hits.length, groups:groups, order:order, qt:r.qt, P:P, known:r.known, fixed:r.fixed, combined:true};
 }
 function isWeakTitle(t){
@@ -1995,155 +2063,38 @@ function hitList(gr, c){
   return hits.concat(rest);
 }
 
-/* 从知识点整块抽取硬事实/限制/步骤，供结构化答复（非整块原文粘贴） */
-/* 只高亮带单位/明确门限的值，避免把「2.」「1」等序号加粗 */
-var VAL_RE=/\d[\d,.]*\s*(?:kg|t|吨|kt|KT|nm|NM|ft|FL|%|％|psi|PSI|min|秒|°)|\/\s*\.\d{2}\b|\bM0?\.\d+\b|TOGA|MCT|IDLE|FLAPS?\s*[0-3]|形态\s*[0-3]|FLAPS?\s*3/gi;
-var HARD_RE=/(?:最大|最小|不得|严禁|必须|应当|限制|门限|扣减|核算|改航|备降|返航|推迟进近|推迟|程序|步骤|响应动作)/;
+/* 出处标注；知识点整卡原文呈现，不做抽取/重组改写 */
 function citeOf(c){
   if(!c) return '';
   if(c.id) return String(c.id);
   if(c.src) return String(c.src).replace(/\s+/g,' ').replace(/^手册来源[：:]\s*/,'').slice(0,48);
   return c.m||'';
 }
-function splitFactUnits(t){
-  t=String(t||'').replace(/\r/g,'\n');
-  /* 行首或文中的项目符号 / 编号 / 树状应答都切开，避免粘成碎摘录长段 */
-  var parts=t.split(/\s*[•·◦▪●]\s*|\s*└──\s*|(?:^|[\n])\s*\d+[\.、．)]\s+|\s*[①②③④⑤⑥⑦⑧⑨⑩]\s*|\n{2,}|\s*={4,}\s*|\s+={3,}\s+/);
+function matchedCardsOf(g, cap){
+  cap=cap||5;
   var out=[];
-  parts.forEach(function(p){
-    p=p.replace(/\s+/g,' ').replace(/^[=\s\|]+|[=\s\|]+$/g,'').trim();
-    if(!p) return;
-    if(/^[|\-+]{3,}$/.test(p) || /^[\s|+\-]{8,}$/.test(p)) return;
-    if(p.length>240){
-      p.split(/[；;。]/).forEach(function(s){
-        s=s.replace(/\s+/g,' ').trim();
-        if(s.length>=8) out.push(s);
-      });
-    } else if(p.length>=8) out.push(p);
+  (g.order||[]).slice(0,cap).forEach(function(k){
+    var gr=g.groups.get(k), c=gr&&gr.first; if(!c) return;
+    out.push({c:c, kind:kpTypeOf(c), cite:citeOf(c), title:titleOf(c)});
   });
   return out;
 }
-function factRelevance(text, P){
-  var s=0, q=((P&&(P.qn||P.q))||'').toLowerCase(), flat=text.toLowerCase();
-  if(!text) return 0;
-  if(/^\|/.test(text) || /IGNORE FALSE|虚假信息 Ignore/i.test(text)) s-=2;
-  if(HARD_RE.test(text)) s+=2;
-  if(VAL_RE.test(text)) s+=2;
-  VAL_RE.lastIndex=0;
-  queryPhrases(P||{}).forEach(function(ph){
-    if(ph.length>=2 && flat.indexOf(ph.toLowerCase())>=0) s+=Math.min(4, ph.length/2);
-  });
-  (P&&P.base||[]).forEach(function(t){
-    if(!t || /^(?:a?\d{2,4})$/i.test(t)) return;
-    if(flat.indexOf(String(t).toLowerCase())>=0) s+=0.6;
-  });
-  if(q && flat.indexOf(q.replace(/^(?:a?\d{2,4})/i,''))>=0) s+=3;
-  if(isDiversionQuery(P)){
-    if(/改航|备降|返航|推迟进近|最近机场/.test(text)) s+=4;
-    if(/策略/.test(text) && !/改航|备降|返航|推迟/.test(text)) s-=4;
-    if(/IGNORE|虚假信息|FMS\s*重新启动|THALES/i.test(text) && !/改航|备降/.test(text)) s-=5;
-  }
-  if(isLimitValueQuery(P)){
-    if(/(?:最大着陆重量|MLW|着陆重量|扣减|核算)/.test(text)) s+=3;
-    if(/巡航最大速度|330\s*\/\s*\.?82/.test(text) && !/着陆重量|MLW/.test(text)) s-=4;
-    if(/缩略语|英文全称|Angle of Attack|Auxiliary Power/.test(text)) s-=5;
-  }
-  if(isGlossaryChunk({t:text}) && text.length>120) s-=5;
-  return s;
-}
-function extractFactsFromChunk(c, P, limit){
-  limit=limit||6;
-  /* 缩略语整表不进结构化答复（避免 AOA/APU 长段） */
-  if(isGlossaryChunk(c)) return [];
-  var units=splitFactUnits(c.t||''), cite=citeOf(c), kind=kpTypeOf(c), scored=[];
-  var divQ=isDiversionQuery(P);
-  units.forEach(function(u){
-    var sc=factRelevance(u, P);
-    if(sc<2.4) return;
-    if(/^[A-Z]{2,7}[A-Za-z]{0,24}[\u3400-\u9fff]{2,16}$/.test(u.replace(/\s+/g,'')) && u.length<48) return;
-    if(divQ && !/改航|备降|返航|推迟|继续进近|最近机场|复飞|风切|GO AROUND|MONITOR RADAR/i.test(u)
-      && /策略|IGNORE|DIR TO|NEW DEST|虚假/i.test(u)) return;
-    VAL_RE.lastIndex=0;
-    scored.push({text:u, score:sc, cite:cite, kind:kind, c:c});
-  });
-  scored.sort(function(a,b){ return b.score-a.score; });
-  var seen={}, out=[];
-  scored.forEach(function(f){
-    var key=f.text.slice(0,36);
-    if(seen[key]) return; seen[key]=1;
-    out.push(f);
-  });
-  return out.slice(0,limit);
-}
-function buildStructuredAnswer(g, capChunks){
-  capChunks=capChunks||4;
-  var P=g.P||{}, limQ=isLimitValueQuery(P), divQ=isDiversionQuery(P), listQ=isStrategyListQuery(P), buckets={};
-  KP_TYPES.forEach(function(k){ buckets[k]=[]; });
-  var matched=[];
-  g.order.slice(0,capChunks).forEach(function(k){
-    var gr=g.groups.get(k), c=gr&&gr.first; if(!c) return;
-    matched.push({c:c, kind:kpTypeOf(c), cite:citeOf(c), title:titleOf(c)});
-    if(isGlossaryChunk(c) && (limQ||divQ)) return; /* 限重/改航答复不收录缩略语块 */
-    extractFactsFromChunk(c, P, (limQ&&isLimitDataChunk(c))||(divQ&&/改航|备降|推迟/.test(c.t||''))?8:5).forEach(function(f){
-      var kind=f.kind||'工作原理';
-      if(!buckets[kind]) buckets[kind]=[];
-      buckets[kind].push(f);
-    });
-  });
-  var sections=[], order=KP_TYPES.slice();
-  if(limQ) order=['限制数据','操作程序','工作原理','名词解释'];
-  else if(divQ||listQ) order=['操作程序','限制数据','工作原理','名词解释'];
-  order.forEach(function(kind){
-    var items=buckets[kind]||[], seen={}, uniq=[];
-    items.sort(function(a,b){ return b.score-a.score; });
-    items.forEach(function(f){
-      var k=f.text.slice(0,40); if(seen[k]) return; seen[k]=1; uniq.push(f);
-    });
-    if(uniq.length) sections.push({kind:kind, items:uniq.slice(0,6)});
-  });
-  return {sections:sections, matched:matched, limQ:limQ, divQ:divQ};
-}
-function appendBoldValues(parent, text){
-  var s=String(text||''), re=new RegExp(VAL_RE.source,'gi'), last=0, m;
-  while((m=re.exec(s))){
-    if(m.index>last) parent.appendChild(document.createTextNode(s.slice(last,m.index)));
-    var b=el('b','val',m[0]); parent.appendChild(b);
-    last=m.index+m[0].length;
-  }
-  if(last<s.length) parent.appendChild(document.createTextNode(s.slice(last)));
-  if(!s) parent.appendChild(document.createTextNode(''));
-}
-function renderStructuredAnswer(ans, P){
+function renderMatchFlow(matched){
   var wrap=el('div','ans');
-  wrap.appendChild(el('div','ans-h','结构化答复'));
+  wrap.appendChild(el('div','ans-h','匹配结果'));
   var steps=el('div','ans-steps');
-  ['1 解析意图','2 匹配知识点','3 抽取要点','4 重组呈现'].forEach(function(lab,i){
-    var s=el('span', i===3?'on':'', lab); steps.appendChild(s);
+  ['1 解析意图','2 匹配知识点','3 整卡呈现'].forEach(function(lab,i){
+    var s=el('span', i===2?'on':'', lab); steps.appendChild(s);
   });
   wrap.appendChild(steps);
-  if(!ans.sections.length){
-    wrap.appendChild(el('div','ans-note','已匹配知识点，但未抽到清晰限制/步骤句；请直接看下方整块原文。'));
+  if(!matched.length){
+    wrap.appendChild(el('div','ans-note','术语已识别，但库里没有足够接近的完整知识点卡片。'));
     return wrap;
   }
-  ans.sections.forEach(function(sec){
-    var box=el('div','ans-sec');
-    var h=el('h3'); h.appendChild(el('span','kp-type t'+kpTypeRank(sec.kind), sec.kind)); h.appendChild(document.createTextNode(sec.kind));
-    box.appendChild(h);
-    var ul=el('ul');
-    sec.items.forEach(function(f){
-      var li=el('li');
-      appendBoldValues(li, f.text);
-      if(f.cite) li.appendChild(el('span','cite','〔'+f.cite+'〕'));
-      ul.appendChild(li);
-    });
-    box.appendChild(ul);
-    wrap.appendChild(box);
-  });
-  if(ans.matched&&ans.matched.length){
-    var srcs=ans.matched.map(function(m){ return m.cite||m.c.m; }).filter(Boolean);
-    var uniq=[], seen={}; srcs.forEach(function(s){ if(!seen[s]){ seen[s]=1; uniq.push(s); } });
-    wrap.appendChild(el('div','ans-note','出处：'+uniq.slice(0,6).join(' · ')));
-  }
+  wrap.appendChild(el('div','ans-note','按关键词组合指向最接近的完整卡片，正文原样显示（不抽取、不重组）。'));
+  var srcs=matched.map(function(m){ return m.cite||m.c.m; }).filter(Boolean);
+  var uniq=[], seen={}; srcs.forEach(function(s){ if(!seen[s]){ seen[s]=1; uniq.push(s); } });
+  if(uniq.length) wrap.appendChild(el('div','ans-note','出处：'+uniq.slice(0,6).join(' · ')));
   return wrap;
 }
 
@@ -2162,7 +2113,12 @@ function entryEl(e){
   else { g=groupsOf(e); e.lastG=g; at.textContent=hms(e.t)+(g.hits?' · '+g.hits+' 处':' · 没找到'); }
   if(!g.hits){
     if(!hear){
-      var why=(g.P&&g.P.skipped&&g.P.skipped.length)?'听到的词都不在中文术语表里，已跳过。再说专业词，或先拆/载入文档。':'没找到。换个说法，或少说几个字试试。';
+      var why;
+      if(g.P&&g.P.skipped&&g.P.skipped.length && !(g.P.hitTerms&&g.P.hitTerms.length))
+        why='听到的词都不在中文术语表里，已跳过。再说专业词，或先拆/载入文档。';
+      else if(g.P&&g.P.hitTerms&&g.P.hitTerms.length)
+        why='已识别：'+g.P.hitTerms.slice(0,6).join('、')+'。当前卡片库里没有足够接近的完整知识点，可换说法或补录对应卡片后再查。';
+      else why='没找到。换个说法，或少说几个字试试。';
       box.appendChild(el('div','asum',why));
     }
     return box;
@@ -2172,7 +2128,7 @@ function entryEl(e){
     var sn=snippetOf(c0, 88);
     var lab=titleOf(c0); var num=numOf(c0); var ty=kpTypeOf(c0);
     var head=(ty+' · ')+(lab?(num?num+' ':'')+lab+' · ':'')+(sn||'（无正文摘录）');
-    box.appendChild(el('div','asum','结构化答复就绪 · 最佳：'+head+'（点开）'));
+    box.appendChild(el('div','asum','完整卡片 · 最佳：'+head+'（点开）'));
     return box;
   }
   var body=el('div',hear?'stale':'');
@@ -2199,16 +2155,16 @@ function entryEl(e){
   } else if(g.P.q){
     var kw0=el('div','kw'); kw0.appendChild(el('b',null,'1 合并意图')); kw0.appendChild(el('i',null,g.P.q)); body.appendChild(kw0);
   }
-  /* ②③④ 匹配 → 抽取 → 结构化答复（置顶，非碎摘录列表） */
-  var ans=buildStructuredAnswer(g, 5);
+  /* ②③ 匹配知识点 → 整卡原文呈现（不抽取/不重组） */
+  var matched=matchedCardsOf(g, 5);
   var matchedKw=el('div','kw'); matchedKw.appendChild(el('b',null,'2 匹配知识点'));
-  ans.matched.slice(0,5).forEach(function(m){
+  matched.slice(0,5).forEach(function(m){
     matchedKw.appendChild(el('i',null,(m.kind?m.kind+'·':'')+(m.cite||m.title||m.c.m)));
   });
   body.appendChild(matchedKw);
-  var ansEl=renderStructuredAnswer(ans, g.P);
+  var ansEl=renderMatchFlow(matched);
   body.appendChild(ansEl);
-  body.appendChild(el('div','kp-section-label','知识点原文（整块）'));
+  body.appendChild(el('div','kp-section-label','知识点原文（完整卡片）'));
   var full=LEVEL==='fine'?12:6, cap=e.more?full:4;
   var bestCard=ansEl;
   g.order.slice(0,cap).forEach(function(k, idx){
@@ -2276,7 +2232,7 @@ function entryEl(e){
     mb.onclick=function(){ e.more=true; refreshFeed(); }; body.appendChild(mb);
   } else if(g.order.length>full) body.appendChild(el('div','meta','只显示前 '+full+' 个知识点，说得更具体些会更准。'));
   box.appendChild(body);
-  /* 结构化答复置顶可见；勿把视口滚到后文原文中间 */
+  /* 最佳完整卡片置顶可见 */
   if(bestCard && e.open) setTimeout(function(){ try{ keepTop(); }catch(err){} },0);
   return box;
 }

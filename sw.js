@@ -1,6 +1,6 @@
 /* 只缓存页面本身（让没网时也能打开）。手册数据另外存在本机数据库里。 */
-/* shell-v19: lexicon keep-or-skip intent merge (no over-drop) */
-var V='manuals-shell-v19';
+/* shell-v20: full-card display (no extract/restructure); phrase/title ranking over weak MEL scraps */
+var V='manuals-shell-v20';
 self.addEventListener('install',function(e){ e.waitUntil(caches.open(V).then(function(c){ return c.addAll(['./','./index.html','./splitter.html']); }).then(function(){ return self.skipWaiting(); })); });
 self.addEventListener('activate',function(e){ e.waitUntil(caches.keys().then(function(ks){ return Promise.all(ks.filter(function(k){ return k!==V; }).map(function(k){ return caches.delete(k); })); }).then(function(){ return self.clients.claim(); })); });
 self.addEventListener('fetch',function(e){
