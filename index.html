@@ -74,7 +74,7 @@ summary{min-height:48px;display:flex;align-items:center;font-weight:700;cursor:p
 .seg-p .ld{display:block;font-size:14px;color:var(--muted);margin-bottom:2px}
 .seg-p.h{font-style:italic;color:var(--muted)}
 .seg-p.kp{font-size:17px;line-height:1.7}
-.seg-p.kp.diag{font-family:ui-monospace,"SF Mono",Menlo,Consolas,"Noto Sans Mono",monospace;font-size:13px;line-height:1.45;overflow-x:auto}
+.seg-p.kp.diag{font-family:ui-monospace,"SF Mono",Menlo,Consolas,"Noto Sans Mono",monospace;font-size:12px;line-height:1.35;white-space:pre;overflow-x:auto;-webkit-overflow-scrolling:touch}
 .seg-p .kp-meta{display:block;font-size:13px;color:var(--muted);margin:0 0 8px;font-family:inherit}
 mark{background:var(--hit);color:var(--hitfg);border-radius:2px;padding:0 1px}
 .empty-s{padding:28px 0;color:var(--muted)}
@@ -146,7 +146,7 @@ a{color:var(--fg)}
       <input id="jsonFile" type="file" accept=".json,application/json" multiple hidden>
       <button id="clrCache" class="btn" type="button">清除本机缓存</button>
     </div>
-    <p class="muted">本机 IndexedDB 优先：仓库里的知识点手册（ENTRY_META / 整节块 *.manual.json）与 PDF 拆分结果都会写入本机并可离线速查。听写关键词会累计成意图；命中知识点时展示整块正文（含 ASCII 拓扑图），不只摘录。清除缓存或换设备后，可导入术语表备份，或点「检查更新」从仓库恢复。同名文档再拆会替换旧副本。英文正文可搜，但不进术语表。聆听时只保留中文术语命中。</p>
+    <p class="muted">本机 IndexedDB 优先：仓库里的知识点手册（ENTRY_META / 整节块 *.manual.json）与 PDF 拆分结果都会写入本机并可离线速查。打字可直接用中英文关键词钉整块知识点（含 ASCII 拓扑图）；聆听仍只攒中文术语表命中再搜。清除缓存或换设备后，可导入术语表备份，或点「检查更新」从仓库恢复。同名文档再拆会替换旧副本。英文可搜，但不进术语表。</p>
     <h2>中文术语表（换设备可带走）</h2>
     <p class="muted">主手册大都拆完后再导出；之后只轻改。导出的 JSON 可存网盘/仓库，换设备时导入即可，不必频繁全量重建。</p>
     <div class="row">
@@ -588,7 +588,7 @@ var ASR_HARD=[
   ['氯系统','绿系统'],['氯液压','绿液压'],['绿叶要','绿液压'],['绿液要','绿液压'],['绿叶压','绿液压'],
   ['黄叶压','黄液压'],['蓝叶压','蓝液压']
 ];
-var LEX_SEEDS=['不可靠空速','空速不可靠','空速指示不可靠','绿液压系统','绿液压','绿系统','黄液压系统','黄液压','黄系统','蓝液压系统','蓝液压','蓝系统','备用速度刻度','液压系统','不可靠指示','着陆重量','最大着陆重量','起飞重量','最大起飞重量','零燃油重量','最大零燃油重量','可用推力','最大可用推力'];
+var LEX_SEEDS=['不可靠空速','空速不可靠','空速指示不可靠','绿液压系统','绿液压','绿系统','黄液压系统','黄液压','黄系统','蓝液压系统','蓝液压','蓝系统','备用速度刻度','液压系统','不可靠指示','着陆重量','最大着陆重量','起飞重量','最大起飞重量','零燃油重量','最大零燃油重量','可用推力','最大可用推力','机头高','改出逻辑','电气系统','应急发电机','冲压空气涡轮','重力下起落架','烟雾抽排','紧急下降'];
 function applyAsrHard(q){
   var fixes=[], i, a, b;
   for(i=0;i<ASR_HARD.length;i++){
@@ -622,9 +622,17 @@ function extractLexFromChunks(chunks){
   var df=new Map(), titled=new Set(), i, t, runs, r, n, j, s, m, g;
   for(i=0;i<(chunks||[]).length;i++){
     var c=chunks[i];
-    [c.chT,c.secT,c.subT].forEach(function(title){
+    [c.chT,c.secT,c.subT,c.ld].forEach(function(title){
       if(!title) return;
       (title.match(/[\u3400-\u9fff]{2,10}/g)||[]).forEach(function(x){ lexAdd(df,x,8); titled.add(x); });
+      /* 知识点标题：再抽 3–6 字滑窗，避免「机头高」被长标题整段吃掉 */
+      if(c.k==='kp' || c.kp===1){
+        (title.match(/[\u3400-\u9fff]{3,}/g)||[]).forEach(function(run){
+          for(n=Math.min(6,run.length);n>=3;n--){
+            for(j=0;j+n<=run.length;j++){ g=lexTrimEdges(run.slice(j,j+n)); if(g.length>=3){ lexAdd(df,g,6); titled.add(g); } }
+          }
+        });
+      }
     });
     t=(c.ld||'')+' '+(c.t||'');
     if(c.k==='tb'){
@@ -1125,6 +1133,12 @@ function topicBonus(c, P){
   }
   if(/不可靠|空速/.test(q)){
     if(/空速不可靠|不可靠.*空速|空速指示不可靠|BUSS|备用速度刻度/.test(body)) b+=0.48;
+  }
+  if(/机头高|改出|复杂状态/.test(q)){
+    if(/机头高|Nose\s*High|改出逻辑|复杂状态/.test(body)) b+=0.45;
+  }
+  if(/电气|rat|csm|应急供电|冲压/.test(q)){
+    if(/电气|RAT|CSM\/G|应急发电机|冲压空气涡轮|AC\s*ESS/.test(body)) b+=0.4;
   }
   if(isRefChunk(c) || isTocNoise(c.t||'')) b*=0.15;
   return b;
@@ -1688,9 +1702,16 @@ function pickFirst(cur, neu){
   return cur;
 }
 function groupsOf(e){
-  var phrases=(e.phrases&&e.phrases.length)?e.phrases:[e.q];
-  var altLists=(e.phraseAlts&&e.phraseAlts.length)?e.phraseAlts:(e.alts&&e.alts.length?[e.alts]:[]);
-  var P=prepareIntent(DB, phrases, CORR, altLists), r=searchDB(DB,P), hits=r.hits;
+  /* 打字：全文关键词（含英文缩写）直接搜知识点；聆听：仍只攒术语表命中 */
+  var P, r, hits;
+  if(e.voice){
+    var phrases=(e.phrases&&e.phrases.length)?e.phrases:[e.q];
+    var altLists=(e.phraseAlts&&e.phraseAlts.length)?e.phraseAlts:(e.alts&&e.alts.length?[e.alts]:[]);
+    P=prepareIntent(DB, phrases, CORR, altLists);
+  } else {
+    P=prepareQuery(DB, e.q||'', CORR, e.alts||[]);
+  }
+  r=searchDB(DB,P); hits=r.hits;
   var groups=new Map(), order=[], covBoost=P.base.length?0.2/P.base.length:0;
   hits.forEach(function(h){
     var k=keyOf(h.c), g=groups.get(k);
