@@ -1,6 +1,6 @@
 /* 只缓存页面本身（让没网时也能打开）。手册数据另外存在本机数据库里。 */
-/* shell-v12: KP-only lexicon replace + 5 A330 manuals (no FCOM330) */
-var V='manuals-shell-v12';
+/* shell-v13: combined-intent KP cards + limit-vs-glossary ranking + type order */
+var V='manuals-shell-v13';
 self.addEventListener('install',function(e){ e.waitUntil(caches.open(V).then(function(c){ return c.addAll(['./','./index.html','./splitter.html']); }).then(function(){ return self.skipWaiting(); })); });
 self.addEventListener('activate',function(e){ e.waitUntil(caches.keys().then(function(ks){ return Promise.all(ks.filter(function(k){ return k!==V; }).map(function(k){ return caches.delete(k); })); }).then(function(){ return self.clients.claim(); })); });
 self.addEventListener('fetch',function(e){
