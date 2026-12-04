@@ -1,6 +1,6 @@
 /* 只缓存页面本身（让没网时也能打开）。手册数据另外存在本机数据库里。 */
-/* shell-v17: republish SW so clients leave v15 cache */
-var V='manuals-shell-v17';
+/* shell-v18: replace KP packs with new card-style manuals */
+var V='manuals-shell-v18';
 self.addEventListener('install',function(e){ e.waitUntil(caches.open(V).then(function(c){ return c.addAll(['./','./index.html','./splitter.html']); }).then(function(){ return self.skipWaiting(); })); });
 self.addEventListener('activate',function(e){ e.waitUntil(caches.keys().then(function(ks){ return Promise.all(ks.filter(function(k){ return k!==V; }).map(function(k){ return caches.delete(k); })); }).then(function(){ return self.clients.claim(); })); });
 self.addEventListener('fetch',function(e){
