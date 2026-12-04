@@ -73,6 +73,9 @@ summary{min-height:48px;display:flex;align-items:center;font-weight:700;cursor:p
 .seg-p.dim{opacity:.62}
 .seg-p .ld{display:block;font-size:14px;color:var(--muted);margin-bottom:2px}
 .seg-p.h{font-style:italic;color:var(--muted)}
+.seg-p.kp{font-size:17px;line-height:1.7}
+.seg-p.kp.diag{font-family:ui-monospace,"SF Mono",Menlo,Consolas,"Noto Sans Mono",monospace;font-size:13px;line-height:1.45;overflow-x:auto}
+.seg-p .kp-meta{display:block;font-size:13px;color:var(--muted);margin:0 0 8px;font-family:inherit}
 mark{background:var(--hit);color:var(--hitfg);border-radius:2px;padding:0 1px}
 .empty-s{padding:28px 0;color:var(--muted)}
 .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:4px;font-size:15px;z-index:9;max-width:90%}
@@ -130,7 +133,7 @@ a{color:var(--fg)}
     <button type="button" data-l="mid">中</button>
     <button type="button" data-l="coarse">粗</button>
   </div>
-  <div class="meta">细：只看命中的那一段　中：看整个小节　粗：看整章</div>
+  <div class="meta">细：命中的整条知识点（含拓扑图，不截断）　中：看整个小节　粗：看整章</div>
   <div class="feedbar"><span class="meta">最新的问题在最上面</span><button id="clearFeed" class="lnk" type="button">清空记录</button></div>
   <div id="feed"></div>
 
@@ -143,7 +146,7 @@ a{color:var(--fg)}
       <input id="jsonFile" type="file" accept=".json,application/json" multiple hidden>
       <button id="clrCache" class="btn" type="button">清除本机缓存</button>
     </div>
-    <p class="muted">本机 IndexedDB 优先：拆分手册/通告/通知等 PDF 后写入本机并可离线速查。拆分按可读大段切（关键词钉段落，不是碎句）。清除缓存或换设备后，可导入术语表备份，或从仓库 *.manual.json / lexicon.json 恢复。同名文档再拆会替换旧副本。英文正文可搜，但不进术语表。聆听时只保留中文术语命中。</p>
+    <p class="muted">本机 IndexedDB 优先：仓库里的知识点手册（ENTRY_META / 整节块 *.manual.json）与 PDF 拆分结果都会写入本机并可离线速查。听写关键词会累计成意图；命中知识点时展示整块正文（含 ASCII 拓扑图），不只摘录。清除缓存或换设备后，可导入术语表备份，或点「检查更新」从仓库恢复。同名文档再拆会替换旧副本。英文正文可搜，但不进术语表。聆听时只保留中文术语命中。</p>
     <h2>中文术语表（换设备可带走）</h2>
     <p class="muted">主手册大都拆完后再导出；之后只轻改。导出的 JSON 可存网盘/仓库，换设备时导入即可，不必频繁全量重建。</p>
     <div class="row">
@@ -500,9 +503,11 @@ function latinAlts(q){
 var TCACHE=new Map();
 function prepChunk(c, name){
   c.m=name;
-  var tt=[c.chT,c.secT,c.subT].map(function(x){return x||''}).join(' ').toLowerCase();
+  if(c.k==='kp') c.kp=1;
+  var tt=[c.chT,c.secT,c.subT,c.ld,c.id].map(function(x){return x||''}).join(' ').toLowerCase();
   var kt=TCACHE.get(tt); if(!kt){ kt=new Set(tokenize(tt)); TCACHE.set(tt,kt); }
-  var body=[c.ld,c.t].map(function(x){return x||''}).join(' ').toLowerCase();
+  /* 知识点：标题/标签/来源一并入正文索引，方便听写关键词钉整块 */
+  var body=[c.ld,c.t,c.tags,c.src,c.id].map(function(x){return x||''}).join(' ').toLowerCase();
   c._kb=new Set(tokenize(body)); c._kt=kt;
   c._nb=body.replace(/\s+/g,''); c._n=(tt+body).replace(/\s+/g,'');
 }
@@ -1311,13 +1316,17 @@ function searchDB(db, P){
     if(isProcUiNoise(c,P)) pen*=0.28;
     /* 点线目录即使字面命中整词，也不给满分 exact */
     var exactBonus=exactBody?(toc?0.18:1):(exactLead?0.25:(exactT?0.35:0));
-    var bodyBonus=(c.k==='p'||c.k==='fl') && !thin && !toc ? 0.12 : 0;
+    var isKp=c.k==='kp' || c.kp===1;
+    var bodyBonus=((c.k==='p'||c.k==='fl') && !thin && !toc ? 0.12 : 0) + (isKp && !toc ? 0.18 : 0);
     var plainLen=bodyFlat.replace(/[.\-_/·…]/g,'').length;
     /* 大段更容易同时钉住多个关键词：略奖正文长度，压掉残留碎句 */
     var lenBonus=toc?0:Math.min(0.18, Math.log(1+plainLen)/36);
     var multiPin=(nh>=2 && plainLen>=56)?Math.min(0.2, 0.06*nh):0;
+    /* 知识点整块：多关键词同时命中时优先整条（含拓扑图），不要拆成碎摘录 */
+    var kpCover=isKp && qt.length ? (nh/qt.length) : 0;
+    var kpBonus=isKp ? (0.15 + 0.35*kpCover + (nh>=2 ? 0.12 : 0)) : 0;
     var shortPen=(plainLen>0 && plainLen<40 && !exactBody)?0.72:1;
-    res.push({c:c, s:shortPen*(pen*(ratio+exactBonus+0.35*sc)+bodyBonus+lenBonus+multiPin+topicBonus(c,P))});
+    res.push({c:c, s:shortPen*(pen*(ratio+exactBonus+0.35*sc)+bodyBonus+lenBonus+multiPin+kpBonus+topicBonus(c,P))});
   }
   res.sort(function(x,y){ return (y.s-x.s)||((y.c.t||'').replace(/[.\s]/g,'').length-(x.c.t||'').replace(/[.\s]/g,'').length); });
   return {hits:res, qt:P.hl, known:known, fixed:fixed};
@@ -1446,7 +1455,7 @@ function manList(){
   var by={}; DB.forEach(function(c){ by[c.m]=(by[c.m]||0)+1; });
   var names=Object.keys(by);
   var lexN=(LEX&&LEX.terms)?LEX.terms.length:((LEX_STORE&&LEX_STORE.termCount)||0);
-  var head=names.length ? names.map(function(n){ var m=META[n]||{}; return '<div>'+esc(n)+'　<span class="muted">'+by[n]+' 条'+(m.built?' · 拆分于 '+esc(m.built):'')+(m.src?' · '+esc(m.src):'')+'</span></div>'; }).join('') : '<span class="muted">还没有文档</span>';
+  var head=names.length ? names.map(function(n){ var m=META[n]||{}; var unit=m.unit==='knowledge-point'?' · 知识点整块':''; return '<div>'+esc(n)+'　<span class="muted">'+by[n]+' 条'+unit+(m.built?' · 拆分于 '+esc(m.built):'')+(m.src?' · '+esc(m.src):'')+'</span></div>'; }).join('') : '<span class="muted">还没有文档</span>';
   $('dbInfo').innerHTML=head+(lexN?'<div class="muted" style="border:0;padding-top:8px">持久中文术语表 '+lexN+' 词（拆新文档只并入中文新词）</div>':'');
   refreshFeed();
 }
@@ -1455,14 +1464,22 @@ async function ingest(key, text, sha, src){
   if(!j||!j.chunks) throw new Error('格式不对');
   var name=j.name||key.replace(/\.manual\.json$/i,'').replace(/^local:/i,'').replace(/^byname:/i,'').replace(/\.json$/i,'');
   var chunks=j.chunks;
-  /* 旧 JSON 未 coalesce 时，载入时合成大段，便于关键词钉段落 */
-  if(j.coalesce!==1){
+  var isKpPack=j.unit==='knowledge-point' || j.format>=3 || (chunks.length && chunks.every(function(c){ return c && (c.k==='kp'||c.kp===1); }));
+  /* 旧 JSON 未 coalesce 时，载入时合成大段，便于关键词钉段落；知识点整块不二次合并 */
+  if(!isKpPack && j.coalesce!==1){
     chunks=coalesceChunks(chunks.map(function(c){ return Object.assign({},c); }));
     j=Object.assign({}, j, {format:Math.max(2, j.format||1), coalesce:1, chunks:chunks, name:j.name||name});
     text=packManualJson(j);
   }
+  if(isKpPack){
+    chunks=chunks.map(function(c){ var o=Object.assign({},c); o.k=o.k||'kp'; o.kp=1; return o; });
+    j=Object.assign({}, j, {format:Math.max(3, j.format||3), coalesce:1, unit:j.unit||'knowledge-point', chunks:chunks, name:j.name||name});
+    text=packManualJson(j);
+  }
   await dropOtherKeysForName(name, key);
-  await addManual(name, chunks, key, {built:j.built, pages:j.pages, src:src||(key.indexOf('local:')===0||key.indexOf('byname:')===0?'本机拆分':'仓库')});
+  var srcLabel=src||(key.indexOf('local:')===0||key.indexOf('byname:')===0?'本机拆分':'仓库');
+  if(isKpPack && srcLabel==='仓库') srcLabel='仓库·知识点';
+  await addManual(name, chunks, key, {built:j.built, pages:j.pages, src:srcLabel, unit:isKpPack?'knowledge-point':(j.unit||'')});
   await idbPut(key,{sha:sha,text:text,name:name});
   var lr=await mergeLexiconFromManual(name, chunks);
   return {name:name, added:lr.added, terms:(LEX&&LEX.terms&&LEX.terms.length)||0};
@@ -1529,7 +1546,8 @@ async function boot(){
     if(all[i].key===LEX_KEY) continue;
     try{ var j=JSON.parse(all[i].val.text); var key=all[i].key;
       var name=j.name||key.replace(/\.manual\.json$/i,'').replace(/^local:/i,'').replace(/^byname:/i,'').replace(/\.json$/i,'');
-      await addManual(name, j.chunks, key, {built:j.built, pages:j.pages, src:key.indexOf('local:')===0||key.indexOf('byname:')===0?'本机拆分':'仓库'});
+      var isKp=j.unit==='knowledge-point' || j.format>=3 || ((j.chunks||[]).length && j.chunks.every(function(c){ return c && (c.k==='kp'||c.kp===1); }));
+      await addManual(name, j.chunks, key, {built:j.built, pages:j.pages, src:key.indexOf('local:')===0||key.indexOf('byname:')===0?'本机拆分':(isKp?'仓库·知识点':'仓库'), unit:isKp?'knowledge-point':(j.unit||'')});
       /* 旧缓存若还没并入持久词表，补一次并集 */
       if(!LEX_STORE.sources || !LEX_STORE.sources[name]) await mergeLexiconFromManual(name, j.chunks);
     }catch(e){}
@@ -1623,11 +1641,32 @@ function keyOf(c){
   if(LEVEL==='mid') return c.m+'|'+(c.ch||'')+'|'+(c.sec||'_');
   return c.m+'|'+(c.ch||'');
 }
-function pageText(c){ return c.pl ? '页码 '+c.pl : '第 '+c.pg+' 页'; }
+function pageText(c){
+  if(isKpChunk(c)){
+    if(c.id) return c.id;
+    if(c.src) return String(c.src).replace(/^手册来源[：:]\s*/,'');
+    return '知识点';
+  }
+  return c.pl ? '页码 '+c.pl : '第 '+c.pg+' 页';
+}
 function hms(d){ function z(n){return (n<10?'0':'')+n;} return z(d.getHours())+':'+z(d.getMinutes())+':'+z(d.getSeconds()); }
 
 function gapMs(){ return parseInt($('gap').value,10)||4000; }
 /* 用累计短语合成的单一意图搜索；按整组覆盖了多少意图词排序，避免一词一章的散点 */
+function isKpChunk(c){ return !!(c && (c.k==='kp' || c.kp===1)); }
+function hasAsciiDiagram(t){
+  t=t||'';
+  if(/[┌┐└┘├┤┬┴┼─│═║╔╗╚╝╠╣╦╩╬]/.test(t)) return true;
+  if(/\+[-=]{4,}\+/.test(t)) return true;
+  var lines=t.split('\n'), box=0, i;
+  for(i=0;i<lines.length;i++){
+    var L=lines[i];
+    if(/\|/.test(L) && /[+\-]{3,}/.test(L)) box++;
+    else if(/^\s*\|.*\|\s*$/.test(L) && L.length>=12) box++;
+    else if(/^\s*[+\|][-=|+\s]{8,}[+|]\s*$/.test(L)) box++;
+  }
+  return box>=2;
+}
 function contentRank(c){
   if(!c) return -99;
   if(isTocNoise(c.t||'')) return -4;
@@ -1635,13 +1674,17 @@ function contentRank(c){
   if(c.k==='tb') return -1;
   if(c.k==='h') return 0;
   if(c.k==='fl') return 2;
+  if(isKpChunk(c)) return 5; /* 知识点整块优先于碎段落 */
   return 3; /* p 正文优先 */
 }
 function pickFirst(cur, neu){
   if(!cur) return neu;
   var rc=contentRank(cur), rn=contentRank(neu);
   if(rn>rc) return neu;
-  if(rn===rc && (neu.t||'').length>(cur.t||'').length && (neu.t||'').length<1200) return neu;
+  if(rn===rc && (neu.t||'').length>(cur.t||'').length){
+    /* 知识点允许更长；旧段落仍偏好可读长度 */
+    if(isKpChunk(neu) || isKpChunk(cur) || (neu.t||'').length<4000) return neu;
+  }
   return cur;
 }
 function groupsOf(e){
@@ -1671,6 +1714,8 @@ function groupsOf(e){
     var bestC=null;
     g.hit.forEach(function(c){ bestC=pickFirst(bestC, c); });
     if(bestC) g.first=bestC;
+    /* 同一意图词覆盖多的知识点整块抬高排序 */
+    if(bestC && isKpChunk(bestC) && P.base.length && cover>=Math.min(2, P.base.length)) g.score+=0.25+0.08*cover;
   });
   order.sort(function(a,b){ var ga=groups.get(a), gb=groups.get(b); return (gb.score-ga.score)||(gb.cover-ga.cover); });
   return {hits:hits.length, groups:groups, order:order, qt:r.qt, P:P, known:r.known, fixed:r.fixed};
@@ -1694,6 +1739,10 @@ function snippetOf(c, n){
   return t.slice(0,n).replace(/[，、。；：\s]+$/,'')+'…';
 }
 function titleOf(c){
+  if(isKpChunk(c)){
+    var kt=(c.ld||c.secT||'').trim();
+    if(kt && !isWeakTitle(kt)) return kt;
+  }
   var sec=c.secT||'', ch=c.chT||'';
   if(LEVEL==='coarse') return isWeakTitle(ch)?'':ch;
   if(!isWeakTitle(sec)) return sec;
@@ -1701,6 +1750,11 @@ function titleOf(c){
   return '';
 }
 function numOf(c){
+  if(isKpChunk(c)){
+    if(c.id && String(c.id).length<=28) return c.id;
+    if(c.sec && !isWeakTitle(c.secT)) return c.sec;
+    return '';
+  }
   if(LEVEL==='coarse') return isWeakTitle(c.chT)?'':(c.ch||'');
   if(c.sec && !isWeakTitle(c.secT)) return c.sec;
   if(!isWeakTitle(c.chT) && c.ch) return c.ch;
@@ -1779,11 +1833,22 @@ function entryEl(e){
     var list=hitList(gr, c);
     var shown=list.slice(0,60), firstHit=null;
     shown.forEach(function(x){
-      var isHit=gr.hit.has(x), p=el('div','seg-p'+(x.k==='h'?' h':'')+(isHit?' hit':(LEVEL==='fine'?'':' dim')));
+      var isHit=gr.hit.has(x), kp=isKpChunk(x), diag=kp && hasAsciiDiagram(x.t);
+      var p=el('div','seg-p'+(x.k==='h'?' h':'')+(kp?' kp':'')+(diag?' diag':'')+(isHit?' hit':(LEVEL==='fine'?'':' dim')));
       if(isHit && !firstHit && !isRefChunk(x)) firstHit=p;
-      if(x.ld) p.appendChild(el('span','ld',x.ld));
-      if(x.k==='h') p.appendChild(document.createTextNode('（本节只有标题，内容可能是图片）'));
-      else p.appendChild(hl(x.t, g.qt));
+      if(kp){
+        var metaBits=[];
+        if(x.src) metaBits.push(String(x.src).replace(/\s+/g,' ').trim());
+        if(x.tags) metaBits.push(String(x.tags).replace(/\s+/g,' ').trim());
+        if(x.ld) p.appendChild(el('span','ld',x.ld));
+        if(metaBits.length) p.appendChild(el('span','kp-meta',metaBits.join(' · ')));
+        /* 知识点：整块展示（含 ASCII 拓扑），不做摘录截断 */
+        p.appendChild(hl(x.t, g.qt));
+      } else {
+        if(x.ld) p.appendChild(el('span','ld',x.ld));
+        if(x.k==='h') p.appendChild(document.createTextNode('（本节只有标题，内容可能是图片）'));
+        else p.appendChild(hl(x.t, g.qt));
+      }
       wrap.appendChild(p);
     });
     if(list.length>shown.length) wrap.appendChild(el('div','meta','…还有 '+(list.length-shown.length)+' 段'));
