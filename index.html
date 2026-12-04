@@ -87,6 +87,19 @@ summary{min-height:48px;display:flex;align-items:center;font-weight:700;cursor:p
 .kp-card .kp-sub{font-size:13px;color:var(--muted);flex-basis:100%;margin-top:-2px}
 .kp-card .kp-body{margin:0;font-size:17px;line-height:1.7;white-space:pre-wrap;word-break:break-word}
 .kp-card .kp-body.diag{font-family:ui-monospace,"SF Mono",Menlo,Consolas,"Noto Sans Mono",monospace;font-size:12px;line-height:1.35;white-space:pre;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.ans{border:2px solid var(--signfg);background:var(--panel);border-radius:4px;padding:12px 14px;margin:8px 0 14px;box-shadow:inset 4px 0 0 var(--sign)}
+.ans-h{font-size:16px;font-weight:800;margin:0 0 8px}
+.ans-steps{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.ans-steps span{font-size:12px;font-weight:700;color:var(--muted);border:1.5px solid var(--line);border-radius:3px;padding:1px 7px}
+.ans-steps span.on{color:var(--fg);border-color:var(--fg);background:var(--bg)}
+.ans-sec{margin:10px 0 4px}
+.ans-sec h3{margin:0 0 6px;font-size:15px;font-weight:800;display:flex;align-items:center;gap:8px}
+.ans-sec ul{margin:0;padding:0 0 0 1.1em}
+.ans-sec li{margin:0 0 8px;font-size:16px;line-height:1.55}
+.ans-sec li .cite{display:inline-block;margin-left:6px;font-size:12px;color:var(--muted);font-weight:600}
+.ans-sec b.val{font-weight:800;background:var(--hit);color:var(--hitfg);padding:0 3px;border-radius:2px}
+.ans-note{font-size:13px;color:var(--muted);margin:8px 0 0}
+.kp-section-label{font-size:13px;font-weight:700;color:var(--muted);margin:14px 0 4px;letter-spacing:.04em}
 mark{background:var(--hit);color:var(--hitfg);border-radius:2px;padding:0 1px}
 .empty-s{padding:28px 0;color:var(--muted)}
 .toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:4px;font-size:15px;z-index:9;max-width:90%}
@@ -144,8 +157,8 @@ a{color:var(--fg)}
     <button type="button" data-l="mid">中</button>
     <button type="button" data-l="coarse">粗</button>
   </div>
-  <div class="meta">细：一次合并意图 → 整块知识点卡片（含拓扑图）　中：小节　粗：整章　类型次序：名词解释 → 限制数据 → 操作程序 → 工作原理</div>
-  <div class="feedbar"><span class="meta">最新问题在上；最佳知识点置顶</span><button id="clearFeed" class="lnk" type="button">清空记录</button></div>
+  <div class="meta">流程：解析意图 → 匹配知识点 → 抽取要点 → 结构化答复（关键值加粗+出处）　原文整块在下　类型：名词解释 → 限制数据 → 操作程序 → 工作原理</div>
+  <div class="feedbar"><span class="meta">最新问题在上；结构化答复与最佳知识点置顶</span><button id="clearFeed" class="lnk" type="button">清空记录</button></div>
   <div id="feed"></div>
 
   <details class="adv"><summary>文档与设置</summary>
@@ -1223,6 +1236,9 @@ function topicBonus(c, P){
   if(/电气|rat|csm|应急供电|冲压/.test(q)){
     if(/电气|RAT|CSM\/G|应急发电机|冲压空气涡轮|AC\s*ESS/.test(body)) b+=0.4;
   }
+  if(/改航|备降|返航|策略/.test(q)){
+    if(/改航|备降|返航|diversion|Alternate|推迟进近|最近机场/.test(body)) b+=0.5;
+  }
   if(isLimitValueQuery(P)){
     if(isLimitDataChunk(c)) b+=0.62;
     if(/(?:最大着陆重量|MLW).{0,56}(?:\d[\d,.]*\s*(?:kg|t|吨)|公斤|扣减|核算)/i.test(body) ||
@@ -1925,6 +1941,138 @@ function hitList(gr, c){
   return hits.concat(rest);
 }
 
+/* 从知识点整块抽取硬事实/限制/步骤，供结构化答复（非整块原文粘贴） */
+var VAL_RE=/\d[\d,.]*\s*(?:kg|t|吨|kt|KT|nm|NM|ft|FL|%|％|psi|PSI|min|s|秒|°|deg)?|\bM(?:0?\.\d+|\d+(?:\.\d+)?)\b|TOGA|MCT|IDLE|FLAPS?\s*\d|形态\s*\d/gi;
+var HARD_RE=/(?:最大|最小|不得|严禁|必须|应当|限制|门限|扣减|核算|改航|备降|返航|推迟|策略|程序|步骤)/;
+function citeOf(c){
+  if(!c) return '';
+  if(c.id) return String(c.id);
+  if(c.src) return String(c.src).replace(/\s+/g,' ').replace(/^手册来源[：:]\s*/,'').slice(0,48);
+  return c.m||'';
+}
+function splitFactUnits(t){
+  t=String(t||'').replace(/\r/g,'\n');
+  /* 行首或文中的项目符号 / 编号 / 树状应答都切开，避免粘成碎摘录长段 */
+  var parts=t.split(/\s*[•·◦▪●]\s*|\s*└──\s*|(?:^|[\n])\s*\d+[\.、．)]\s+|\s*[①②③④⑤⑥⑦⑧⑨⑩]\s*|\n{2,}|\s*={4,}\s*|\s+={3,}\s+/);
+  var out=[];
+  parts.forEach(function(p){
+    p=p.replace(/\s+/g,' ').replace(/^[=\s]+|[=\s]+$/g,'').trim();
+    if(!p) return;
+    if(/^(?:响应动作|喊话口令|触发警告|触发警戒)[：:]/.test(p) || /^\[/.test(p)){ /* keep */ }
+    if(p.length>240){
+      p.split(/[；;。]/).forEach(function(s){
+        s=s.replace(/\s+/g,' ').trim();
+        if(s.length>=8) out.push(s);
+      });
+    } else if(p.length>=8) out.push(p);
+  });
+  return out;
+}
+function factRelevance(text, P){
+  var s=0, q=((P&&(P.qn||P.q))||'').toLowerCase(), flat=text.toLowerCase();
+  if(!text) return 0;
+  if(HARD_RE.test(text)) s+=2;
+  if(VAL_RE.test(text)) s+=2;
+  VAL_RE.lastIndex=0;
+  queryPhrases(P||{}).forEach(function(ph){
+    if(ph.length>=2 && flat.indexOf(ph.toLowerCase())>=0) s+=Math.min(4, ph.length/2);
+  });
+  (P&&P.base||[]).forEach(function(t){ if(t && flat.indexOf(String(t).toLowerCase())>=0) s+=0.6; });
+  if(q && flat.indexOf(q)>=0) s+=3;
+  if(isGlossaryChunk({t:text}) && text.length>180) s-=3;
+  return s;
+}
+function extractFactsFromChunk(c, P, limit){
+  limit=limit||6;
+  var units=splitFactUnits(c.t||''), cite=citeOf(c), kind=kpTypeOf(c), scored=[];
+  units.forEach(function(u){
+    var sc=factRelevance(u, P);
+    if(sc<2.2) return;
+    /* 缩略语表行：不要当硬事实 */
+    if(/^[A-Z]{2,7}[A-Za-z]{0,24}[\u3400-\u9fff]{2,16}$/.test(u.replace(/\s+/g,'')) && u.length<40) return;
+    if(isGlossaryChunk(c) && !VAL_RE.test(u) && !/(?:最大|限制|扣减|核算|策略|改航|备降)/.test(u)) return;
+    VAL_RE.lastIndex=0;
+    scored.push({text:u, score:sc, cite:cite, kind:kind, c:c});
+  });
+  scored.sort(function(a,b){ return b.score-a.score; });
+  var seen={}, out=[];
+  scored.forEach(function(f){
+    var key=f.text.slice(0,36);
+    if(seen[key]) return; seen[key]=1;
+    out.push(f);
+  });
+  return out.slice(0,limit);
+}
+function buildStructuredAnswer(g, capChunks){
+  capChunks=capChunks||4;
+  var P=g.P||{}, limQ=isLimitValueQuery(P), buckets={};
+  KP_TYPES.forEach(function(k){ buckets[k]=[]; });
+  var matched=[];
+  g.order.slice(0,capChunks).forEach(function(k){
+    var gr=g.groups.get(k), c=gr&&gr.first; if(!c) return;
+    matched.push({c:c, kind:kpTypeOf(c), cite:citeOf(c), title:titleOf(c)});
+    extractFactsFromChunk(c, P, limQ&&isLimitDataChunk(c)?8:5).forEach(function(f){
+      var kind=f.kind||'工作原理';
+      if(!buckets[kind]) buckets[kind]=[];
+      buckets[kind].push(f);
+    });
+  });
+  var sections=[], order=KP_TYPES.slice();
+  if(limQ) order=['限制数据','名词解释','操作程序','工作原理'];
+  order.forEach(function(kind){
+    var items=buckets[kind]||[], seen={}, uniq=[];
+    items.sort(function(a,b){ return b.score-a.score; });
+    items.forEach(function(f){
+      var k=f.text.slice(0,40); if(seen[k]) return; seen[k]=1; uniq.push(f);
+    });
+    if(uniq.length) sections.push({kind:kind, items:uniq.slice(0,6)});
+  });
+  return {sections:sections, matched:matched, limQ:limQ};
+}
+function appendBoldValues(parent, text){
+  var s=String(text||''), re=new RegExp(VAL_RE.source,'gi'), last=0, m;
+  while((m=re.exec(s))){
+    if(m.index>last) parent.appendChild(document.createTextNode(s.slice(last,m.index)));
+    var b=el('b','val',m[0]); parent.appendChild(b);
+    last=m.index+m[0].length;
+  }
+  if(last<s.length) parent.appendChild(document.createTextNode(s.slice(last)));
+  if(!s) parent.appendChild(document.createTextNode(''));
+}
+function renderStructuredAnswer(ans, P){
+  var wrap=el('div','ans');
+  wrap.appendChild(el('div','ans-h','结构化答复'));
+  var steps=el('div','ans-steps');
+  ['1 解析意图','2 匹配知识点','3 抽取要点','4 重组呈现'].forEach(function(lab,i){
+    var s=el('span', i===3?'on':'', lab); steps.appendChild(s);
+  });
+  wrap.appendChild(steps);
+  if(!ans.sections.length){
+    wrap.appendChild(el('div','ans-note','已匹配知识点，但未抽到清晰限制/步骤句；请直接看下方整块原文。'));
+    return wrap;
+  }
+  ans.sections.forEach(function(sec){
+    var box=el('div','ans-sec');
+    var h=el('h3'); h.appendChild(el('span','kp-type t'+kpTypeRank(sec.kind), sec.kind)); h.appendChild(document.createTextNode(sec.kind));
+    box.appendChild(h);
+    var ul=el('ul');
+    sec.items.forEach(function(f){
+      var li=el('li');
+      appendBoldValues(li, f.text);
+      if(f.cite) li.appendChild(el('span','cite','〔'+f.cite+'〕'));
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+    wrap.appendChild(box);
+  });
+  if(ans.matched&&ans.matched.length){
+    var srcs=ans.matched.map(function(m){ return m.cite||m.c.m; }).filter(Boolean);
+    var uniq=[], seen={}; srcs.forEach(function(s){ if(!seen[s]){ seen[s]=1; uniq.push(s); } });
+    wrap.appendChild(el('div','ans-note','出处：'+uniq.slice(0,6).join(' · ')));
+  }
+  return wrap;
+}
+
 function entryEl(e){
   var hear=(e.state==='hear');
   var box=el('div','ask'+(e.open?' open':'')+(hear?' hearing':'')), head=el('button','ah'); head.type='button';
@@ -1950,7 +2098,7 @@ function entryEl(e){
     var sn=snippetOf(c0, 88);
     var lab=titleOf(c0); var num=numOf(c0); var ty=kpTypeOf(c0);
     var head=(ty+' · ')+(lab?(num?num+' ':'')+lab+' · ':'')+(sn||'（无正文摘录）');
-    box.appendChild(el('div','asum','最佳知识点：'+head+'（点开看整块）'));
+    box.appendChild(el('div','asum','结构化答复就绪 · 最佳：'+head+'（点开）'));
     return box;
   }
   var body=el('div',hear?'stale':'');
@@ -1968,14 +2116,27 @@ function entryEl(e){
     e.skippedPhrases.slice(0,6).forEach(function(s){ sk2.appendChild(el('i','fix',s)); });
     body.appendChild(sk2);
   }
+  /* ① 解析意图（合并关键词一次） */
   var kws=keyTerms(g.P.q, g.known, g.fixed, g.P.lexFixes);
   if(kws.length){
-    var kw=el('div','kw'); kw.appendChild(el('b',null,'合并意图'));
+    var kw=el('div','kw'); kw.appendChild(el('b',null,'1 合并意图'));
     kws.forEach(function(k){ kw.appendChild(el('i',k.approx?'fix':'',(k.approx?'≈':'')+k.t)); });
     body.appendChild(kw);
+  } else if(g.P.q){
+    var kw0=el('div','kw'); kw0.appendChild(el('b',null,'1 合并意图')); kw0.appendChild(el('i',null,g.P.q)); body.appendChild(kw0);
   }
+  /* ②③④ 匹配 → 抽取 → 结构化答复（置顶，非碎摘录列表） */
+  var ans=buildStructuredAnswer(g, 5);
+  var matchedKw=el('div','kw'); matchedKw.appendChild(el('b',null,'2 匹配知识点'));
+  ans.matched.slice(0,5).forEach(function(m){
+    matchedKw.appendChild(el('i',null,(m.kind?m.kind+'·':'')+(m.cite||m.title||m.c.m)));
+  });
+  body.appendChild(matchedKw);
+  var ansEl=renderStructuredAnswer(ans, g.P);
+  body.appendChild(ansEl);
+  body.appendChild(el('div','kp-section-label','知识点原文（整块）'));
   var full=LEVEL==='fine'?12:6, cap=e.more?full:4;
-  var bestCard=null;
+  var bestCard=ansEl;
   g.order.slice(0,cap).forEach(function(k, idx){
     var gr=g.groups.get(k), c=gr.first;
     var list=hitList(gr, c);
@@ -2041,8 +2202,8 @@ function entryEl(e){
     mb.onclick=function(){ e.more=true; refreshFeed(); }; body.appendChild(mb);
   } else if(g.order.length>full) body.appendChild(el('div','meta','只显示前 '+full+' 个知识点，说得更具体些会更准。'));
   box.appendChild(body);
-  /* 最佳卡片留在视口顶部下方，不要 scrollIntoView 把答案埋到中间/底部 */
-  if(bestCard && e.open) setTimeout(function(){ try{ keepTop(); bestCard.scrollIntoView({block:'nearest'}); }catch(err){} },0);
+  /* 结构化答复置顶可见；勿把视口滚到后文原文中间 */
+  if(bestCard && e.open) setTimeout(function(){ try{ keepTop(); }catch(err){} },0);
   return box;
 }
 function refreshFeed(){
